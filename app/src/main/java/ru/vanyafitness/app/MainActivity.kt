@@ -124,12 +124,9 @@ private fun VanyaFitnessApp(dao: FitnessDao) {
     val scope = rememberCoroutineScope()
     val workouts by dao.observeAll().collectAsState(initial = emptyList())
     val templates by dao.observeTemplates().collectAsState(initial = emptyList())
-    val settings = remember { context.getSharedPreferences("vanya_settings", android.content.Context.MODE_PRIVATE) }
-    val suggestedNextProgram = if (workouts.maxByOrNull { it.workout.number }?.workout?.program == PROGRAM_A) PROGRAM_B else PROGRAM_A
-    var nextProgram by remember { mutableStateOf(settings.getString("next_program", suggestedNextProgram) ?: suggestedNextProgram) }
 
     var page by remember { mutableIntStateOf(0) }
-    var selectedProgram by remember { mutableStateOf(nextProgram) }
+    var selectedProgram by remember { mutableStateOf(PROGRAM_A) }
     var workoutDate by remember { mutableStateOf(today()) }
     var setDrafts by remember { mutableStateOf<Map<Long, List<SetDraft>>>(emptyMap()) }
     var status by remember { mutableStateOf("") }
@@ -230,12 +227,7 @@ private fun VanyaFitnessApp(dao: FitnessDao) {
                     nextNumber = (workouts.maxOfOrNull { it.workout.number } ?: 18) + 1,
                     workoutCount = workouts.size,
                     exerciseCount = templates.size,
-                    nextProgram = nextProgram,
-                    onNextProgramChange = { value ->
-                        nextProgram = value
-                        settings.edit().putString("next_program", value).apply()
-                    },
-                    onStart = { selectedProgram = nextProgram; setDrafts = emptyMap(); page = 1 },
+                    onStart = { page = 1 },
                     onHistory = { page = 3 },
                     onExercises = { page = 2 },
                     onAnalytics = { page = 4 },
@@ -364,8 +356,6 @@ private fun VanyaFitnessApp(dao: FitnessDao) {
                                         dao.addSets(sets.map { it.copy(exerciseId = exerciseId) })
                                     }
                                     status = "Тренировка №$number сохранена."
-                                    nextProgram = if (selectedProgram == PROGRAM_A) PROGRAM_B else PROGRAM_A
-                                    settings.edit().putString("next_program", nextProgram).apply()
                                     completedSummary = "Тренировка №$number · $selectedProgram\nДата: $workoutDate\nУпражнений: ${values.size}\nПодходов: ${values.sumOf { it.second.size }}\nОбщий объём: ${values.sumOf { pair -> pair.second.sumOf { it.weightKg * it.reps } }.toInt()} кг·повт."
                                     setDrafts = emptyMap()
                                     page = 3
@@ -461,10 +451,7 @@ private fun VanyaFitnessApp(dao: FitnessDao) {
                     }
                 }
                 4 -> AnalyticsScreen(workouts)
-                6 -> ProfileProgressScreen(Modifier.padding(padding), workouts, nextProgram, { value ->
-                    nextProgram = value
-                    settings.edit().putString("next_program", value).apply()
-                })
+                6 -> ProfileProgressScreen(Modifier.padding(padding), workouts)
                 5 -> Column(Modifier.padding(padding).padding(16.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Резервная копия", style = MaterialTheme.typography.headlineSmall)
@@ -583,9 +570,7 @@ private fun HomeDashboard(
     onAnalytics: () -> Unit,
     onBackup: () -> Unit,
     onProfile: () -> Unit,
-    status: String,
-    nextProgram: String,
-    onNextProgramChange: (String) -> Unit
+    status: String
 ) {
     val orange = androidx.compose.ui.graphics.Color(0xFFFF8A00)
     val blue = androidx.compose.ui.graphics.Color(0xFF19BCEB)
@@ -625,25 +610,6 @@ private fun HomeDashboard(
             StatTile("ТРЕНИРОВОК", workoutCount.toString(), "▦", orange, Modifier.weight(1f))
             StatTile("СЛЕДУЮЩАЯ", "№$nextNumber", "↗", blue, Modifier.weight(1f))
             StatTile("УПРАЖНЕНИЙ", exerciseCount.toString(), "✦", orange, Modifier.weight(1f))
-        }
-        var nextMenuExpanded by remember { mutableStateOf(false) }
-        Card(colors = CardDefaults.cardColors(containerColor = androidx.compose.ui.graphics.Color(0xFF102536)),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("СЛЕДУЮЩАЯ ТРЕНИРОВКА", color = blue, style = MaterialTheme.typography.titleMedium)
-                ExposedDropdownMenuBox(expanded = nextMenuExpanded, onExpandedChange = { nextMenuExpanded = it }) {
-                    OutlinedTextField(value = nextProgram, onValueChange = {}, readOnly = true,
-                        label = { Text("Выбрать программу") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(nextMenuExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth())
-                    ExposedDropdownMenu(expanded = nextMenuExpanded, onDismissRequest = { nextMenuExpanded = false }) {
-                        PROGRAMS.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = {
-                            onNextProgramChange(option); nextMenuExpanded = false
-                        }) }
-                    }
-                }
-                Text("Можно поменять в любой момент — выбор сохранится на телефоне.",
-                    color = androidx.compose.ui.graphics.Color(0xFFB6C8D5), style = MaterialTheme.typography.bodySmall)
-            }
         }
         DashboardTile("НАЧАТЬ ТРЕНИРОВКУ", "Записать подходы и результаты", "🏋", orange, Modifier.fillMaxWidth(), onStart)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -707,7 +673,7 @@ private fun RestTimerCard() {
 }
 
 @Composable
-private fun ProfileProgressScreen(modifier: Modifier, workouts: List<WorkoutWithExercises>, nextProgram: String, onNextProgramChange: (String) -> Unit) {
+private fun ProfileProgressScreen(modifier: Modifier, workouts: List<WorkoutWithExercises>) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("vanya_profile", android.content.Context.MODE_PRIVATE) }
     var height by remember { mutableStateOf(prefs.getString("height", "") ?: "") }
@@ -717,9 +683,12 @@ private fun ProfileProgressScreen(modifier: Modifier, workouts: List<WorkoutWith
     val totalSets = workouts.sumOf { w -> w.exercises.sumOf { it.sets.size } }
     val dates = workouts.map { it.workout.date }.toSet()
     val milestones = listOf(10, 20, 30, 50, 75, 100)
-    val coaching = if (nextProgram == PROGRAM_B)
-        "Следующая выбрана: ноги и плечи. Удели внимание средней и задней дельте, выполняй движения без рывков."
-    else "Следующая выбрана: грудь, спина и руки. Сохраняй контроль техники и постепенно увеличивай нагрузку."
+    val lastWorkout = workouts.maxByOrNull { it.workout.number }
+    val coaching = when {
+        lastWorkout == null -> "Сохрани первую тренировку — здесь появятся персональные подсказки."
+        lastWorkout.workout.program == PROGRAM_B -> "Следующая по плану программа — грудь, спина и руки. На плечах сохраняй контроль техники и не гонись за весом."
+        else -> "Следующая по плану программа — ноги и плечи. Удели внимание средней и задней дельте, выполняй движения без рывков."
+    }
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Профиль Вани", style = MaterialTheme.typography.headlineSmall)
@@ -784,18 +753,6 @@ private fun ProfileProgressScreen(modifier: Modifier, workouts: List<WorkoutWith
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("ПЛАН НА СЛЕДУЮЩУЮ ТРЕНИРОВКУ", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.titleMedium)
                 Text(coaching)
-                var profileNextMenu by remember { mutableStateOf(false) }
-                ExposedDropdownMenuBox(expanded = profileNextMenu, onExpandedChange = { profileNextMenu = it }) {
-                    OutlinedTextField(value = nextProgram, onValueChange = {}, readOnly = true,
-                        label = { Text("Изменить следующую тренировку") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(profileNextMenu) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth())
-                    ExposedDropdownMenu(expanded = profileNextMenu, onDismissRequest = { profileNextMenu = false }) {
-                        PROGRAMS.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = {
-                            onNextProgramChange(option); profileNextMenu = false
-                        }) }
-                    }
-                }
             }
         }
     }
