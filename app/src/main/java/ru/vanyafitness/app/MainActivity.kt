@@ -767,6 +767,7 @@ private fun ProgramBuilderScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HomeDashboard(
     modifier: Modifier = Modifier,
