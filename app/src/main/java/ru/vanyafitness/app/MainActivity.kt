@@ -140,11 +140,20 @@ private fun VanyaFitnessApp(dao: FitnessDao) {
     val programs by dao.observePrograms().collectAsState(initial = emptyList())
     val programDays by dao.observeProgramDays().collectAsState(initial = emptyList())
     val dayExercises by dao.observeProgramDayExercises().collectAsState(initial = emptyList())
+    val nextWorkoutPrefs = remember { context.getSharedPreferences("vanya_next_workout", android.content.Context.MODE_PRIVATE) }
 
     var page by remember { mutableIntStateOf(0) }
     var selectedProgram by remember { mutableStateOf(PROGRAM_A) }
-    var selectedProgramId by remember { mutableStateOf<Long?>(null) }
-    var selectedDayId by remember { mutableStateOf<Long?>(null) }
+    var selectedProgramId by remember { mutableStateOf<Long?>(nextWorkoutPrefs.getLong("program_id", -1L).takeIf { it > 0L }) }
+    var selectedDayId by remember { mutableStateOf<Long?>(nextWorkoutPrefs.getLong("day_id", -1L).takeIf { it > 0L }) }
+    fun saveNextWorkout(programId: Long?, dayId: Long?) {
+        selectedProgramId = programId
+        selectedDayId = dayId
+        nextWorkoutPrefs.edit()
+            .putLong("program_id", programId ?: -1L)
+            .putLong("day_id", dayId ?: -1L)
+            .apply()
+    }
     var workoutDate by remember { mutableStateOf(today()) }
     var setDrafts by remember { mutableStateOf<Map<Long, List<SetDraft>>>(emptyMap()) }
     var status by remember { mutableStateOf("") }
@@ -277,6 +286,11 @@ private fun VanyaFitnessApp(dao: FitnessDao) {
                     workoutCount = workouts.size,
                     exerciseCount = templates.size,
                     onStart = { page = 1 },
+                    programs = programs,
+                    programDays = programDays,
+                    selectedProgramId = selectedProgramId,
+                    selectedDayId = selectedDayId,
+                    onNextWorkoutChange = { programId, dayId -> saveNextWorkout(programId, dayId) },
                     onHistory = { page = 3 },
                     onExercises = { page = 2 },
                     onAnalytics = { page = 4 },
@@ -296,9 +310,15 @@ private fun VanyaFitnessApp(dao: FitnessDao) {
                         modifier = Modifier.fillMaxWidth()
                     )
                     val activeProgram = programs.firstOrNull { it.id == selectedProgramId } ?: programs.firstOrNull()
-                    LaunchedEffect(programs) { if (selectedProgramId == null && programs.isNotEmpty()) selectedProgramId = programs.first().id }
+                    LaunchedEffect(programs, programDays) {
+                        val validProgram = programs.firstOrNull { it.id == selectedProgramId } ?: programs.firstOrNull()
+                        val validDays = programDays.filter { it.programId == validProgram?.id }.sortedBy { it.sortOrder }
+                        val validDay = validDays.firstOrNull { it.id == selectedDayId } ?: validDays.firstOrNull()
+                        if (validProgram?.id != selectedProgramId || validDay?.id != selectedDayId) {
+                            saveNextWorkout(validProgram?.id, validDay?.id)
+                        }
+                    }
                     val availableDays = programDays.filter { it.programId == activeProgram?.id }.sortedBy { it.sortOrder }
-                    LaunchedEffect(availableDays) { if (selectedDayId == null || availableDays.none { it.id == selectedDayId }) selectedDayId = availableDays.firstOrNull()?.id }
                     var programMenu by remember { mutableStateOf(false) }
                     var dayMenu by remember { mutableStateOf(false) }
                     ExposedDropdownMenuBox(programMenu, { programMenu = it }) {
@@ -307,7 +327,7 @@ private fun VanyaFitnessApp(dao: FitnessDao) {
                             modifier = Modifier.menuAnchor().fillMaxWidth())
                         ExposedDropdownMenu(programMenu, { programMenu = false }) {
                             programs.forEach { p -> DropdownMenuItem(text = { Text(p.name) }, onClick = {
-                                selectedProgramId = p.id; selectedDayId = null; setDrafts = emptyMap(); programMenu = false
+                                saveNextWorkout(p.id, programDays.filter { it.programId == p.id }.minByOrNull { it.sortOrder }?.id); setDrafts = emptyMap(); programMenu = false
                             }) }
                         }
                     }
@@ -318,7 +338,7 @@ private fun VanyaFitnessApp(dao: FitnessDao) {
                             modifier = Modifier.menuAnchor().fillMaxWidth())
                         ExposedDropdownMenu(dayMenu, { dayMenu = false }) {
                             availableDays.forEach { d -> DropdownMenuItem(text = { Text(d.name) }, onClick = {
-                                selectedDayId = d.id; setDrafts = emptyMap(); dayMenu = false
+                                saveNextWorkout(activeProgram?.id, d.id); setDrafts = emptyMap(); dayMenu = false
                             }) }
                         }
                     }
@@ -760,7 +780,12 @@ private fun HomeDashboard(
     onBackup: () -> Unit,
     onProfile: () -> Unit,
     lastWorkout: WorkoutWithExercises?,
-    status: String
+    status: String,
+    programs: List<TrainingProgram>,
+    programDays: List<ProgramDay>,
+    selectedProgramId: Long?,
+    selectedDayId: Long?,
+    onNextWorkoutChange: (Long?, Long?) -> Unit
 ) {
     val orange = androidx.compose.ui.graphics.Color(0xFFFF8A00)
     val blue = androidx.compose.ui.graphics.Color(0xFF19BCEB)
@@ -808,8 +833,36 @@ private fun HomeDashboard(
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("СЛЕДУЮЩАЯ ТРЕНИРОВКА", color = blue, style = MaterialTheme.typography.labelLarge)
-                Text(if (nextNumber % 2 == 0) PROGRAM_B else PROGRAM_A,
+                var nextProgramMenu by remember { mutableStateOf(false) }
+                var nextDayMenu by remember { mutableStateOf(false) }
+                val chosenProgram = programs.firstOrNull { it.id == selectedProgramId } ?: programs.firstOrNull()
+                val chosenDays = programDays.filter { it.programId == chosenProgram?.id }.sortedBy { it.sortOrder }
+                val chosenDay = chosenDays.firstOrNull { it.id == selectedDayId } ?: chosenDays.firstOrNull()
+                Text(chosenProgram?.name ?: "Сначала создай программу",
                     style = MaterialTheme.typography.titleLarge, color = androidx.compose.ui.graphics.Color.White)
+                ExposedDropdownMenuBox(expanded = nextProgramMenu, onExpandedChange = { nextProgramMenu = it }) {
+                    OutlinedTextField(value = chosenProgram?.name ?: "Нет программ", onValueChange = {}, readOnly = true,
+                        label = { Text("Программа") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(nextProgramMenu) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth())
+                    ExposedDropdownMenu(expanded = nextProgramMenu, onDismissRequest = { nextProgramMenu = false }) {
+                        programs.forEach { p -> DropdownMenuItem(text = { Text(p.name) }, onClick = {
+                            val firstDay = programDays.filter { it.programId == p.id }.minByOrNull { it.sortOrder }
+                            onNextWorkoutChange(p.id, firstDay?.id); nextProgramMenu = false
+                        }) }
+                    }
+                }
+                ExposedDropdownMenuBox(expanded = nextDayMenu, onExpandedChange = { nextDayMenu = it }) {
+                    OutlinedTextField(value = chosenDay?.name ?: "Нет тренировочных дней", onValueChange = {}, readOnly = true,
+                        label = { Text("Тренировочный день") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(nextDayMenu) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth())
+                    ExposedDropdownMenu(expanded = nextDayMenu, onDismissRequest = { nextDayMenu = false }) {
+                        chosenDays.forEach { d -> DropdownMenuItem(text = { Text(d.name) }, onClick = {
+                            onNextWorkoutChange(chosenProgram?.id, d.id); nextDayMenu = false
+                        }) }
+                    }
+                }
+                Text("Выбирай следующую тренировку сам — выбор сохранится на телефоне.",
+                    color = androidx.compose.ui.graphics.Color(0xFFB6C8D5), style = MaterialTheme.typography.bodySmall)
                 Text("Занятие №$nextNumber · Веди подходы прямо во время тренировки",
                     color = androidx.compose.ui.graphics.Color(0xFFB6C8D5), style = MaterialTheme.typography.bodySmall)
                 Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text("НАЧАТЬ ТРЕНИРОВКУ  →") }
